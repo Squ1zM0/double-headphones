@@ -291,3 +291,14 @@ in-process are:
 The UI changes above stay identical; only the process boundary disappears. The reference
 implementation is a single .NET 8 executable (~1,500 lines) and is available on request for
 review — it is MIT-licensable and contains no code from this project.
+
+## Reference implementation in this PR
+
+The full companion package ships alongside this proposal in `companion-audio-sync/`:
+source (`src/`), the installer (`install.ps1`), the development scripts (`scripts/`),
+and the original write-up (`docs/`). The compiled binary is not in the repo — GitHub
+rejects any single file over 100 MB and it is ~162 MB — so it is distributed as a
+GitHub Release asset (`v1.0.0`, `audio-bridge.exe`) with its SHA-256 published in the
+package README. `get-binary.ps1` downloads it, verifies the checksum, and places it in
+`bin\`; `install.ps1` fetches it automatically when it is missing. Building from source
+with `dotnet publish` is the alternative for anyone who would rather not download a binary.
