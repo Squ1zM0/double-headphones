@@ -296,9 +296,10 @@ review — it is MIT-licensable and contains no code from this project.
 
 The full companion package ships alongside this proposal in `companion-audio-sync/`:
 source (`src/`), the installer (`install.ps1`), the development scripts (`scripts/`),
-and the original write-up (`docs/`). The compiled binary is not in the repo — GitHub
-rejects any single file over 100 MB and it is ~162 MB — so it is distributed as a
-GitHub Release asset (`v1.0.0`, `audio-bridge.exe`) with its SHA-256 published in the
-package README. `get-binary.ps1` downloads it, verifies the checksum, and places it in
-`bin\`; `install.ps1` fetches it automatically when it is missing. Building from source
-with `dotnet publish` is the alternative for anyone who would rather not download a binary.
+and the original write-up (`docs/`). The compiled binary is ~162 MB, over GitHub's
+100 MB single-file limit, so it ships in the repo in three chunks of ~54 MB each
+(`bin/audio-bridge.exe.part1` / `.part2` / `.part3`). `get-binary.ps1` concatenates
+the three chunks in order into `bin/audio-bridge.exe` and verifies its SHA-256
+(published in the package README); `install.ps1` assembles it automatically when it
+is missing. Building from source with `dotnet publish` is the alternative for anyone
+who would rather not use a prebuilt binary.
