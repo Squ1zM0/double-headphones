@@ -44,7 +44,7 @@ New-Item -ItemType Directory -Force -Path $exeDir | Out-Null
 if (-not (Test-Path $exeSrc)) {
     $getBinary = Join-Path $root 'get-binary.ps1'
     if (Test-Path $getBinary) {
-        Write-Host "binary not in the package, fetching it from the release..."
+        Write-Host "binary not assembled yet, building it from the chunks..."
         & $getBinary
     }
     if (-not (Test-Path $exeSrc)) { throw "Missing bin\audio-bridge.exe in the package" }

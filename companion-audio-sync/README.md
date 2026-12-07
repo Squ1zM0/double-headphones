@@ -144,17 +144,22 @@ peer, no admin, no dependencies).
 
 ### Binary distribution
 
-The compiled binary is **not** stored in the git repo: GitHub rejects any single file
-over 100 MB and this one is ~162 MB. It is distributed as a GitHub Release asset
-instead, and `install.ps1` fetches it automatically when it is missing:
+The compiled binary is ~162 MB, over GitHub's 100 MB single-file limit, so it is
+stored in the repo in three chunks of ~54 MB each:
 
-- Release: `v1.0.0` on this repo — `audio-bridge.exe`
+- `bin\audio-bridge.exe.part1`
+- `bin\audio-bridge.exe.part2`
+- `bin\audio-bridge.exe.part3`
+
+`get-binary.ps1` concatenates the three chunks in order into `bin\audio-bridge.exe`
+and verifies its SHA-256 checksum:
+
 - SHA-256: `680bf16ae5f52c12c9c2020bf0a2cc343df09f70a209776d46b4f329f0eab8bc`
-- `get-binary.ps1` downloads it, verifies the checksum, and places it in `bin\`.
-  A download that fails the checksum is deleted, not left behind. Run it by hand
-  with `.\get-binary.ps1`, or just run `install.ps1` and it fetches the binary
-  itself when needed. Building from source (above) is the alternative if you
-  would rather not download a binary at all.
+
+An assembled file that fails the checksum is deleted, not left behind. Run it by
+hand with `.\get-binary.ps1`, or just run `install.ps1` and it assembles the binary
+itself when needed. Building from source (above) is the alternative if you would
+rather not use a prebuilt binary at all.
 
 ---
 
