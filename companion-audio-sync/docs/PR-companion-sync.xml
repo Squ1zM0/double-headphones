@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="utf-8"?>
+<plan id="companion-audio-sync" version="1.0" status="proposal" license="MIT (companion reference implementation)">
+
+  <summary>
+    Add a companion process plus three UI controls so a second machine's speakers can join
+    the device set, with latency alignment measured by microphone and level matched between
+    speakers. Transport uses Windows process-loopback capture (no virtual cable, no driver).
+    All changes are additive and opt-in.
+  </summary>
+
+  <goals>
+    <goal id="g1">Second machine's speakers appear as a usable output (peer over LAN).</goal>
+    <goal id="g2">Latency alignment is measured, not tuned by ear; applied to local speakers only.</goal>
+    <goal id="g3">One master volume control, with per-speaker control when unlinked.</goal>
+    <goal id="g4">One-click recovery: zero the dials and re-measure.</goal>
+    <goal id="g5">No driver, no install, no reboot; works on Windows 10 2004+ (build 19041).</goal>
+  </goals>
+
+  <architecture>
+    <component name="tap" role="capture">
+      <api>ActivateAudioInterfaceAsync + AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK</api>
+      <devicePath>VAD\Process_Loopback</devicePath>
+      <mode>PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE</mode>
+      <exclude>DoubleHeadphones.exe</exclude>
+      <rationale>Captures the pre-delay system mix; capturing the app's own output would forward already-delayed audio.</rationale>
+    </component>
+    <component name="wire" role="transport">
+      <format>48000 Hz, stereo, int16</format>
+      <frameMs>2</frameMs>
+      <pacing>one packet per 2 ms, timed from a Stopwatch (measured 500.0 pps)</pacing>
+      <protocol>UDP</protocol>
+      <defaultPort>47777</defaultPort>
+      <controlPort>47779</controlPort>
+    </component>
+    <component name="receiver" role="render">
+      <device>local endpoint (default "Speakers")</device>
+      <buffer>trim above 200 ms to a 100 ms target; prebuffer 4 packets</buffer>
+      <output>WASAPI shared, 30 ms</output>
+    </component>
+    <component name="measure" role="alignment">
+      <probe>two tones per round, one per device (700 Hz peer, 1600 Hz host)</probe>
+      <method>normalised cross-correlation against each tone template; distinct frequencies remove the two-peaks-from-one-click ambiguity</method>
+      <filter>5 rounds, median, inliers within 25 ms, spread &lt;= 40 ms; otherwise write nothing (exit 4)</filter>
+      <floors>both peaks >= 0.05 correlation; level floor 0.0015 for volume matching</floors>
+    </component>
+    <component name="level" role="volume">
+      <rule>attenuate the louder side; never boost above 1.0</rule>
+      <localAction>scale the local trim by (quieter / louder)</localAction>
+      <peerAction>send "VOLADJ &lt;factor&gt;" to peer control port</peerAction>
+    </component>
+  </architecture>
+
+  <protocol version="1">
+    <message name="PING" request="ABRIDGE 1 PING" reply="ABRIDGE 1 PONG &lt;hostname&gt; &lt;version&gt;" />
+    <message name="DISCOVER" request="ABRIDGE 1 DISCOVER (UDP broadcast, port 47780)" reply="ABRIDGE 1 OFFER &lt;hostname&gt; &lt;version&gt; &lt;syncPort&gt;" note="read-only; an OFFER never auto-pairs" />
+    <message name="VOLADJ" request="ABRIDGE 1 VOLADJ &lt;factor&gt;" reply="none (logged on peer)" />
+    <message name="TONE" request="ABRIDGE 1 TONE &lt;hz&gt; &lt;ms&gt;" reply="none" note="probe playback on the peer" />
+    <discovery>broadcast is the primary path; manual host entry is always available</discovery>
+  </protocol>
+
+  <config>
+    <existing>
+      <field name="deviceALatencyMs" writes="companion">speaker A delay</field>
+      <field name="deviceBLatencyMs" writes="companion">speaker B delay (same value)</field>
+      <field name="extraDevices[].latencyMs" writes="companion">forced 0 (transport is never delayed)</field>
+      <field name="deviceAVolume" writes="companion|ui">speaker A level</field>
+      <field name="deviceBVolume" writes="companion|ui">speaker B level</field>
+      <field name="linkVolumes" writes="ui">master mode flag</field>
+    </existing>
+    <proposed>
+      <field name="peerHost" type="string" example="10.0.0.36" />
+      <field name="peerPort" type="number" example="47777" />
+      <field name="peerAutoConnect" type="bool" note="only for previously paired peers" />
+      <field name="masterVolume" type="number" range="0..1" default="1" />
+      <field name="deviceATrim" type="number" range="0..1" default="1" note="mic-matched correction; hidden when linked" />
+      <field name="deviceBTrim" type="number" range="0..1" default="1" note="mic-matched correction; hidden when linked" />
+      <field name="pairedPeers" type="array" note="fingerprint of accepted peers; discovery alone never auto-connects" />
+    </proposed>
+    <invariant>extraDevices[].latencyMs MUST remain 0 at all times.</invariant>
+    <invariant>effectiveVolume(device) = clamp(masterVolume * trim(device), 0, 1).</invariant>
+  </config>
+
+  <cli>
+    <command name="refresh" args="--local &lt;endpoint&gt;">
+      <sequence>zero dials; restart host app; measure; write; restart; resume share</sequence>
+      <exit code="0">applied</exit>
+      <exit code="2">device missing</exit>
+      <exit code="4">unstable measurement, nothing written</exit>
+    </command>
+    <command name="autosync" args="--local &lt;endpoint&gt;">
+      <sequence>measure; write; no restart</sequence>
+    </command>
+    <command name="send" args="--tap-exclude &lt;exe&gt; --host &lt;ip&gt; [--port 47777]">
+      <mode>long-running</mode>
+    </command>
+    <command name="recv" args="--device &lt;endpoint&gt; [--port 47777]">
+      <mode>long-running; also listens on control port 47779</mode>
+    </command>
+  </cli>
+
+  <ui>
+    <window name="MainWindow" framework="WPF">
+      <control id="RefreshButton" type="Button" text="Refresh"
+               tooltip="Reset latency to 0 and re-measure the alignment">
+        <handler event="Click">BridgeClient.RunAsync("refresh", localDevice)</handler>
+        <onExit code="0">ReloadConfig(); StatusText = applied ms</onExit>
+        <onExit code="4">StatusText = "Measurement unstable - kept previous values"</onExit>
+      </control>
+
+      <control id="LinkVolumesToggle" type="CheckBox" text="Link volumes" binds="LinkVolumes">
+        <handler event="Checked/Unchecked">Config.LinkVolumes = IsChecked; SaveConfig()</handler>
+      </control>
+
+      <control id="MasterVolume" type="Slider" min="0" max="100"
+               visibleWhen="LinkVolumes == true">
+        <handler event="ValueChanged">
+          masterVolume = value/100; ApplyVolumes()
+        </handler>
+        <semantics>effectiveVolume(A) = clamp(masterVolume * deviceATrim); same for B. The mic-matched trims are preserved while linked, so relinking does not undo the level match.</semantics>
+      </control>
+
+      <control id="VolumeA" type="Slider" visibleWhen="LinkVolumes == false" />
+      <control id="VolumeB" type="Slider" visibleWhen="LinkVolumes == false" />
+
+      <control id="AddPeerButton" type="Button" text="Connect device">
+        <flow>
+          PeerDialog(host, port) -> PingAsync(1500 ms) -> save peerHost/peerPort ->
+          RunAsync("autosync") -> PeerStatus
+        </flow>
+      </control>
+
+      <control id="PeerStatus" type="TextBlock" />
+      <control id="StatusText" type="TextBlock" note="pps, receiver buffer, applied delay" />
+    </window>
+  </ui>
+
+  <phases>
+    <phase id="p1" name="tap" depends="">
+      <task>Implement process-loopback capture excluding the host app process tree.</task>
+      <accept>Sender logs "process-loopback tap (exclude ...)" and holds 500.0 pps for 60 s.</accept>
+      <accept>Tone played by an unrelated process reaches the peer with steady RMS.</accept>
+    </phase>
+    <phase id="p2" name="transport" depends="p1">
+      <task>2 ms integer frames, Stopwatch pacing, UDP send/receive, jitter buffer.</task>
+      <accept>Peer receiver reports 0 lost packets over 5 minutes; buffer stays 40-80 ms.</accept>
+    </phase>
+    <phase id="p3" name="measure" depends="p2">
+      <task>Two-tone measurement with median/inlier filtering.</task>
+      <accept>Five rounds yield spread &lt;= 40 ms; value written to A and B only.</accept>
+      <accept>Unstable run exits 4 and leaves config untouched.</accept>
+    </phase>
+    <phase id="p4" name="level" depends="p3">
+      <task>Relative gain applied to the louder side; peer attenuation over control channel.</task>
+      <accept>Post-adjustment mic levels differ by &lt;= 2 dB.</accept>
+    </phase>
+    <phase id="p5" name="ui" depends="p3,p4">
+      <task>Refresh, Link/master volume, Connect device, status line.</task>
+      <accept>Refresh from a zeroed config restores a working alignment in one click.</accept>
+      <accept>Unlinking exposes per-speaker sliders; relinking re-applies the master.</accept>
+    </phase>
+    <phase id="p6" name="autostart" depends="p5">
+      <task>Logon tasks: sender, receiver, watcher; watcher triggers sync on share start.</task>
+      <accept>Reboot: playback works with no user action beyond pressing Share.</accept>
+    </phase>
+  </phases>
+
+  <tests>
+    <test id="t1">Latency delta before/after pacing on the same rig; expect drift to collapse.</test>
+    <test id="t2">Crackle regression: 10 minutes playback, assert zero trims in receiver log.</test>
+    <test id="t3">Peer absent: PingAsync fails within 1.5 s; UI reports and does not write config.</test>
+    <test id="t4">Device unplugged mid-session: receiver exits cleanly; watcher restarts it.</test>
+    <test id="t5">Config invariant: after any command, extraDevices[].latencyMs == 0.</test>
+    <test id="t6">Two-tone isolation: with peer muted, only the 1600 Hz peak is found; with host muted, only 700 Hz.</test>
+  </tests>
+
+  <risks>
+    <risk id="r1" severity="high">Acoustic measurement ambiguity in noisy rooms.</risk>
+    <mitigation>Two separate tones at different frequencies, median + refusal to write.</mitigation>
+    <risk id="r2" severity="medium">Host speakers carry the full offset; local video may drift from audio.</risk>
+    <mitigation>Documented by decision d3; player-level audio delay is the documented workaround.</mitigation>
+    <risk id="r3" severity="medium">DRM-protected audio may capture as silence.</risk>
+    <mitigation>Detect sustained silence while the endpoint meter shows signal; surface a warning.</mitigation>
+    <risk id="r4" severity="low">Bluetooth endpoints drift a few ms per minute.</risk>
+    <mitigation>Periodic re-measure or short inaudible probe.</mitigation>
+    <risk id="r5" severity="low">Windows builds below 19041 lack process-loopback.</risk>
+    <mitigation>Feature-detect; fall back to a virtual cable transport.</mitigation>
+  </risks>
+
+  <decisions>
+    <decision id="d1" question="LAN broadcast discovery vs manual IP entry">
+      <choice>Hybrid: broadcast discovery is the primary path; manual address entry is always available.</choice>
+      <rationale>Out-of-the-box pairing needs zero configuration, but broadcast is blocked on some networks (AP isolation, firewall profiles, VPN). Discovery lists peers; nothing is joined without an explicit confirm.</rationale>
+      <rules>
+        <rule>Broadcast on UDP 47780, 500 ms window, show OFFERs as a pick list.</rule>
+        <rule>Manual entry link stays in the dialog for networks that drop broadcast.</rule>
+        <rule>peerAutoConnect applies only to peers already in pairedPeers.</rule>
+      </rules>
+    </decision>
+
+    <decision id="d2" question="Master volume: one gain applied to both, or two values kept equal">
+      <choice>Neither literally: one persisted masterVolume multiplied by per-device trims.</choice>
+      <rationale>Two different speakers in two different rooms cannot be level-matched by a single value - the mic measurement produces a deliberate asymmetry. Keeping two equal values loses that match the moment the user touches the master; applying one gain blindly destroys it.</rationale>
+      <rules>
+        <rule>effectiveVolume(device) = clamp(masterVolume * trim(device), 0, 1).</rule>
+        <rule>Linked UI shows only the master; trims persist and survive relinking.</rule>
+        <rule>Unlinked UI exposes trim A and trim B.</rule>
+        <rule>The mic match writes trims, never the master.</rule>
+      </rules>
+    </decision>
+
+    <decision id="d3" question="Is 'delay the video instead' in scope">
+      <choice>Out of scope, permanently. Not a future phase.</choice>
+      <rationale>Delaying presentation requires capturing and re-presenting the desktop: it delays the cursor and keystrokes (input lag equal to the audio offset), fails on DRM-protected video (black frames), and breaks exclusive-fullscreen games and VRR. The cure would be worse than the symptom.</rationale>
+      <rules>
+        <rule>The host speakers carry the offset; document this in the UI.</rule>
+        <rule>For video-only use, point users at the player's own audio-delay control (VLC/MPC support ms-level offsets).</rule>
+        <rule>No compositor hooks, no display capture, no overlay in this product.</rule>
+      </rules>
+    </decision>
+  </decisions>
+
+</plan>
