@@ -1,0 +1,60 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace AudioBridge
+{
+    internal static class PanelWindow
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        private static readonly string ConfigPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "DoubleHeadphones", "config.json");
+
+        private static readonly string LogPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "AudioBridge", "audiobridge.log");
+
+        private static Window window;
+        private static TextBlock status;
+        private static CheckBox linkToggle;
+        private static readonly Brush Bg = new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x1E));
+        private static readonly Brush Card = new SolidColorBrush(Color.FromRgb(0x2A, 0x2A, 0x2E));
+        private static readonly Brush Fg = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xEC));
+        private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(0x9A, 0x9A, 0xA2));
+        private static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(0x4C, 0x9A, 0xFF));
+
+        public static int Run()
+        {
+            var t = new Thread(RunUi) { IsBackground = false };
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            t.Join();
+            return 0;
+        }
+
+        private static void RunUi()
+        {
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            window = Build();
+
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            timer.Tick += (s, e) => { Follow(); RefreshStatus(); };
+            timer.Start();
+
+            Follow();
+            RefreshStatus();
+            app.Run(window);
+        }
